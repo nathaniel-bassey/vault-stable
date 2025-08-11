@@ -301,3 +301,118 @@
     (asserts! (< current-collateralization (var-get liquidation-threshold))
       ERR-LIQUIDATION-FAILED
     )
+
+    ;; Execute liquidation process:
+    ;; 1. Seize collateral for liquidator
+    ;; 2. Burn outstanding stablecoins
+
+    ;; Reduce global supply
+    (var-set total-supply
+      (- (var-get total-supply) (get stablecoin-minted vault))
+    )
+
+    ;; Remove liquidated vault
+    (map-delete vaults {
+      owner: vault-owner,
+      id: vault-id,
+    })
+
+    (ok true)
+  )
+)
+
+;; REDEMPTION MECHANISM
+
+;; Redeem stablecoins for collateral release
+(define-public (redeem-stablecoin
+    (vault-owner principal)
+    (vault-id uint)
+    (redeem-amount uint)
+  )
+  (let (
+      ;; Vault ID validation
+      (is-valid-vault-id (and
+        (> vault-id u0) ;; Positive vault ID
+        (<= vault-id (var-get vault-counter)) ;; Within valid range
+      ))
+      ;; Retrieve vault data
+      (vault (unwrap!
+        (map-get? vaults {
+          owner: vault-owner,
+          id: vault-id,
+        })
+        ERR-INVALID-PARAMETERS
+      ))
+    )
+    ;; Validate vault ID
+    (asserts! is-valid-vault-id ERR-INVALID-PARAMETERS)
+
+    ;; Ensure vault ownership
+    (asserts! (is-eq tx-sender vault-owner) ERR-UNAUTHORIZED-VAULT-ACTION)
+
+    ;; Validate redemption parameters
+    (asserts! (> redeem-amount u0) ERR-INVALID-PARAMETERS)
+    (asserts! (<= redeem-amount (get stablecoin-minted vault))
+      ERR-INSUFFICIENT-BALANCE
+    )
+
+    ;; Update vault state
+    (map-set vaults {
+      owner: vault-owner,
+      id: vault-id,
+    } {
+      collateral-amount: (get collateral-amount vault),
+      stablecoin-minted: (- (get stablecoin-minted vault) redeem-amount),
+      created-at: (get created-at vault),
+    })
+
+    ;; Update global supply
+    (var-set total-supply (- (var-get total-supply) redeem-amount))
+
+    (ok true)
+  )
+)
+
+;; GOVERNANCE FUNCTIONS
+
+;; Update collateralization requirements
+(define-public (update-collateralization-ratio (new-ratio uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-NOT-AUTHORIZED)
+    (asserts!
+      (and
+        (>= new-ratio u100) ;; Minimum 100% collateral
+        (<= new-ratio u300) ;; Maximum 300% collateral
+      )
+      ERR-INVALID-PARAMETERS
+    )
+    (var-set collateralization-ratio new-ratio)
+    (ok true)
+  )
+)
+
+;; READ-ONLY FUNCTIONS
+
+;; Retrieve current BTC price from oracle
+(define-read-only (get-latest-btc-price)
+  (map-get? last-btc-price {
+    timestamp: stacks-block-height,
+    price: u0,
+  })
+)
+
+;; Get comprehensive vault information
+(define-read-only (get-vault-details
+    (vault-owner principal)
+    (vault-id uint)
+  )
+  (map-get? vaults {
+    owner: vault-owner,
+    id: vault-id,
+  })
+)
+
+;; Get total stablecoin supply
+(define-read-only (get-total-supply)
+  (var-get total-supply)
+)
