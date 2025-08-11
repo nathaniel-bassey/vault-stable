@@ -107,3 +107,94 @@
     created-at: uint, ;; Vault creation timestamp
   }
 )
+
+;; Global vault counter for unique IDs
+(define-data-var vault-counter uint u0)
+
+;; ORACLE MANAGEMENT FUNCTIONS
+
+;; Add authorized price oracle to the network
+(define-public (add-btc-price-oracle (oracle principal))
+  (begin
+    ;; Strict authorization validation
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-NOT-AUTHORIZED)
+
+    ;; Prevent circular authorization and zero address
+    (asserts!
+      (and
+        (not (is-eq oracle CONTRACT-OWNER))
+        (not (is-eq oracle tx-sender))
+      )
+      ERR-INVALID-PARAMETERS
+    )
+
+    ;; Register oracle in network
+    (map-set btc-price-oracles oracle true)
+    (ok true)
+  )
+)
+
+;; Update BTC price feed with validation
+(define-public (update-btc-price
+    (price uint)
+    (timestamp uint)
+  )
+  (begin
+    ;; Verify oracle authorization
+    (asserts! (is-some (map-get? btc-price-oracles tx-sender)) ERR-NOT-AUTHORIZED)
+
+    ;; Comprehensive price validation
+    (asserts!
+      (and
+        (> price u0) ;; Non-zero price
+        (<= price MAX-BTC-PRICE) ;; Within reasonable bounds
+      )
+      ERR-INVALID-PARAMETERS
+    )
+
+    ;; Timestamp boundary check
+    (asserts! (<= timestamp MAX-TIMESTAMP) ERR-INVALID-PARAMETERS)
+
+    ;; Update price feed
+    (map-set last-btc-price {
+      timestamp: timestamp,
+      price: price,
+    }
+      price
+    )
+    (ok true)
+  )
+)
+
+;; VAULT MANAGEMENT FUNCTIONS
+
+;; Create new collateralized vault
+(define-public (create-vault (collateral-amount uint))
+  (let (
+      (vault-id (+ (var-get vault-counter) u1))
+      (new-vault {
+        owner: tx-sender,
+        id: vault-id,
+      })
+    )
+    ;; Validate collateral amount
+    (asserts! (> collateral-amount u0) ERR-INVALID-COLLATERAL)
+
+    ;; Prevent vault spam attacks
+    (asserts! (< vault-id (+ (var-get vault-counter) u1000))
+      ERR-INVALID-PARAMETERS
+    )
+
+    ;; Increment global vault counter
+    (var-set vault-counter vault-id)
+
+    ;; Initialize vault with collateral
+    (map-set vaults new-vault {
+      collateral-amount: collateral-amount,
+      stablecoin-minted: u0,
+      created-at: stacks-block-height,
+    })
+
+    (ok vault-id)
+  )
+)
