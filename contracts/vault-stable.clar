@@ -198,3 +198,106 @@
     (ok vault-id)
   )
 )
+
+;; Mint synthetic stablecoins against collateral
+(define-public (mint-stablecoin
+    (vault-owner principal)
+    (vault-id uint)
+    (mint-amount uint)
+  )
+  (let (
+      ;; Vault ID validation
+      (is-valid-vault-id (and
+        (> vault-id u0) ;; Positive vault ID
+        (<= vault-id (var-get vault-counter)) ;; Within valid range
+      ))
+      ;; Retrieve vault data
+      (vault (unwrap!
+        (map-get? vaults {
+          owner: vault-owner,
+          id: vault-id,
+        })
+        ERR-INVALID-PARAMETERS
+      ))
+      ;; Get current BTC price from oracle
+      (btc-price (unwrap! (get-latest-btc-price) ERR-ORACLE-PRICE-UNAVAILABLE))
+      ;; Calculate maximum mintable amount
+      (max-mintable (/ (* (get collateral-amount vault) btc-price)
+        (var-get collateralization-ratio)
+      ))
+    )
+    ;; Validate vault ID
+    (asserts! is-valid-vault-id ERR-INVALID-PARAMETERS)
+
+    ;; Ensure vault ownership
+    (asserts! (is-eq tx-sender vault-owner) ERR-UNAUTHORIZED-VAULT-ACTION)
+
+    ;; Validate mint request
+    (asserts! (> mint-amount u0) ERR-INVALID-PARAMETERS)
+
+    ;; Check collateralization requirements
+    (asserts! (>= max-mintable (+ (get stablecoin-minted vault) mint-amount))
+      ERR-UNDERCOLLATERALIZED
+    )
+
+    ;; Enforce minting limits
+    (asserts!
+      (<= (+ (get stablecoin-minted vault) mint-amount) (var-get max-mint-limit))
+      ERR-MINT-LIMIT-EXCEEDED
+    )
+
+    ;; Update vault state
+    (map-set vaults {
+      owner: vault-owner,
+      id: vault-id,
+    } {
+      collateral-amount: (get collateral-amount vault),
+      stablecoin-minted: (+ (get stablecoin-minted vault) mint-amount),
+      created-at: (get created-at vault),
+    })
+
+    ;; Update global supply
+    (var-set total-supply (+ (var-get total-supply) mint-amount))
+
+    (ok true)
+  )
+)
+
+;; LIQUIDATION ENGINE
+
+;; Execute liquidation for undercollateralized vaults
+(define-public (liquidate-vault
+    (vault-owner principal)
+    (vault-id uint)
+  )
+  (let (
+      ;; Vault ID validation
+      (is-valid-vault-id (and
+        (> vault-id u0) ;; Positive vault ID
+        (<= vault-id (var-get vault-counter)) ;; Within valid range
+      ))
+      ;; Retrieve vault data
+      (vault (unwrap!
+        (map-get? vaults {
+          owner: vault-owner,
+          id: vault-id,
+        })
+        ERR-INVALID-PARAMETERS
+      ))
+      ;; Get current market price
+      (btc-price (unwrap! (get-latest-btc-price) ERR-ORACLE-PRICE-UNAVAILABLE))
+      ;; Calculate current collateralization ratio
+      (current-collateralization (/ (* (get collateral-amount vault) btc-price)
+        (get stablecoin-minted vault)
+      ))
+    )
+    ;; Validate vault ID
+    (asserts! is-valid-vault-id ERR-INVALID-PARAMETERS)
+
+    ;; Prevent self-liquidation
+    (asserts! (not (is-eq tx-sender vault-owner)) ERR-UNAUTHORIZED-VAULT-ACTION)
+
+    ;; Verify liquidation conditions
+    (asserts! (< current-collateralization (var-get liquidation-threshold))
+      ERR-LIQUIDATION-FAILED
+    )
